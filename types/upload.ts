@@ -6,6 +6,7 @@ export type WorksheetChildRow = {
   classroom: string;
   dob: string;
   schedule: string;
+  notes?: string | null;
 };
 
 // Summarizes how many records the upload pipeline created or processed so the

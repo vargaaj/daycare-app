@@ -7,6 +7,11 @@ import type { WorksheetChildRow } from '@/types/upload';
 // Structured error used to carry a user-facing message and HTTP status.
 import { UploadRouteError } from '@/lib/upload/server/errors';
 
+const headerLabels = new Map<string, string>(
+  UPLOAD_REQUIRED_COLUMNS.map((name) => [name.toLowerCase(), name])
+);
+headerLabels.set('dob', 'Date Of Birth').set('notes', 'Notes');
+
 // Excel serial dates are counted from this epoch in the workbook parser.
 const EXCEL_EPOCH = Date.UTC(1899, 11, 30);
 
@@ -128,7 +133,9 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
     raw: true,
     blankrows: true,
   });
-  const headers = worksheetRows[0]?.map((value) => String(value ?? '').trim());
+  const headers = worksheetRows[0]?.map((value) =>
+    String(value ?? '').trim().toLowerCase()
+  );
 
   if (!headers) {
     throw new UploadRouteError(
@@ -137,10 +144,24 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
     );
   }
 
-  const columns = Object.fromEntries(
-    UPLOAD_REQUIRED_COLUMNS.map((name) => [name, headers.indexOf(name)] as const)
-  );
-  const missingColumns = UPLOAD_REQUIRED_COLUMNS.filter((name) => columns[name] === -1);
+  const columns = new Map<string, number>();
+  const duplicates = new Set<string>();
+  headers.forEach((header, index) => {
+    const key = header === 'date of birth' ? 'dob' : header === 'note' ? 'notes' : header;
+    if (!headerLabels.has(key)) return;
+    if (columns.has(key)) duplicates.add(key);
+    else columns.set(key, index);
+  });
+
+  if (duplicates.size > 0) {
+    const names = [...duplicates].map((key) => headerLabels.get(key));
+    throw new UploadRouteError(
+      `The uploaded spreadsheet contains duplicate recognized columns: ${names.join(', ')}.`,
+      400
+    );
+  }
+
+  const missingColumns = UPLOAD_REQUIRED_COLUMNS.filter((name) => !columns.has(name.toLowerCase()));
   if (missingColumns.length > 0) {
     throw new UploadRouteError(
       `Missing required columns: ${missingColumns.join(', ')}. Please update the spreadsheet and try again.`,
@@ -151,15 +172,17 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
   const invalidRows: number[] = [];
   const invalidSchedules: number[] = [];
   const rows: WorksheetChildRow[] = [];
+  const notesColumn = columns.get('notes');
   for (let index = 1; index < worksheetRows.length; index++) {
     const record = worksheetRows[index];
-    const firstName = String(record[columns['First Name']] ?? '').trim();
-    const lastName = String(record[columns['Last Name']] ?? '').trim();
-    const classroom = String(record[columns.Classroom] ?? '').trim();
-    const schedule = String(record[columns.Schedule] ?? '').trim();
-    const dob = normalizeWorksheetDob(record[columns.Dob]);
+    const firstName = String(record[columns.get('first name')!] ?? '').trim();
+    const lastName = String(record[columns.get('last name')!] ?? '').trim();
+    const classroom = String(record[columns.get('classroom')!] ?? '').trim();
+    const schedule = String(record[columns.get('schedule')!] ?? '').trim();
+    const dob = normalizeWorksheetDob(record[columns.get('dob')!]);
+    const notes = notesColumn === undefined ? null : String(record[notesColumn] ?? '').trim() || null;
 
-    if (!firstName && !lastName && !classroom && !schedule && !dob) continue;
+    if (!firstName && !lastName && !classroom && !schedule && !dob && !notes) continue;
     if (!firstName || !lastName || !classroom || !schedule || !dob) {
       invalidRows.push(index + 1);
       continue;
@@ -170,7 +193,7 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
       invalidSchedules.push(index + 1);
       continue;
     }
-    rows.push({ firstName, lastName, classroom, schedule: days.join(','), dob });
+    rows.push({ firstName, lastName, classroom, schedule: days.join(','), dob, notes });
   }
 
   if (invalidSchedules.length > 0) {

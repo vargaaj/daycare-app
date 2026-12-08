@@ -88,6 +88,7 @@ export async function persistUploadedWorkbookRows({
     first_name: string;
     last_name: string;
     dob: string;
+    notes: string | null;
     classroom_id: string;
     schedule: string;
   }>();
@@ -96,6 +97,7 @@ export async function persistUploadedWorkbookRows({
       first_name: row.firstName,
       last_name: row.lastName,
       dob: row.dob,
+      notes: row.notes ?? null,
       classroom_id: classroomMap.get(buildClassroomKey(row.classroom))!,
       schedule: row.schedule,
     });
