@@ -79,6 +79,8 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
   const noteDialog = useRef<HTMLDialogElement>(null);
   const [selectedNote, setSelectedNote] = useState<Child | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [sortKey, setSortKey] = useState<'firstName' | 'lastName' | 'age'>('age');
+  const [sortDirection, setSortDirection] = useState<'ascending' | 'descending'>('descending');
   const [newChildren, setNewChildren] = useState<Child[]>([]);
   const children = useMemo(
     () => newChildren.length ? [...data.children, ...newChildren] : data.children,
@@ -217,6 +219,20 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
       (r): r is { assignment: Assignment; child: Child; ageMonths: number } =>
         Boolean(r)
     );
+  rows.sort(({ child: left }, { child: right }) => {
+    const comparison = sortKey === 'age'
+      ? right.dob.localeCompare(left.dob)
+      : left[sortKey].localeCompare(right[sortKey]);
+    return sortDirection === 'ascending' ? comparison : -comparison;
+  });
+  const toggleSort = (key: 'firstName' | 'lastName' | 'age') => {
+    if (sortKey === key) {
+      setSortDirection((direction) => direction === 'ascending' ? 'descending' : 'ascending');
+    } else {
+      setSortKey(key);
+      setSortDirection(key === 'age' ? 'descending' : 'ascending');
+    }
+  };
 
   const setDay = (childId: string, day: DayKey, enabled: boolean) => {
     setDraftAssignments((prev) =>
@@ -677,14 +693,38 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
           <table className="min-w-full divide-y divide-slate-200">
             <thead className="bg-slate-50/80">
               <tr>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  First Name
+                <th
+                  aria-sort={sortKey === 'firstName' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('firstName')}>
+                    First Name
+                    {sortKey === 'firstName' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  Last Name
+                <th
+                  aria-sort={sortKey === 'lastName' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('lastName')}>
+                    Last Name
+                    {sortKey === 'lastName' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  Age (months)
+                <th
+                  aria-sort={sortKey === 'age' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('age')}>
+                    Age (months)
+                    {sortKey === 'age' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
                   Days

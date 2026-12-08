@@ -46,6 +46,73 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
   vi.unstubAllGlobals();
 });
+it('sorts the roster by exact age date and toggles accessible name and age sorting', async () => {
+  const user = userEvent.setup();
+  const sortedData = {
+    ...data,
+    children: [
+      { id: 'young', firstName: 'Zoe', lastName: 'Zulu', dob: '2024-01-30', notes: null },
+      { id: 'middle', firstName: 'Ava', lastName: 'Mike', dob: '2024-01-15', notes: null },
+      { id: 'old', firstName: 'Mia', lastName: 'Alpha', dob: '2024-01-02', notes: null },
+    ],
+    assignments: ['young', 'middle', 'old'].map((childId) => ({
+      childId, classroomId: 'room', schedule: 'M Th',
+    })),
+  };
+  render(<ClassroomDashboard
+    data={sortedData}
+    month={month}
+    currentMonth={month}
+    lastMonth="2027-08-01"
+  />);
+  const table = screen.getByRole('table');
+  const names = () => within(table).getAllByRole('row').slice(1)
+    .map((row) => row.querySelector('td')?.textContent);
+  const firstNameHeader = screen.getByRole('columnheader', { name: /First Name/ });
+  const lastNameHeader = screen.getByRole('columnheader', { name: /Last Name/ });
+  const ageHeader = screen.getByRole('columnheader', { name: /Age/ });
+
+  expect(names()).toEqual(['Mia', 'Ava', 'Zoe']);
+  expect(within(table).getAllByRole('row').slice(1)
+    .map((row) => within(row).getAllByRole('cell')[2].textContent)).toEqual(['31', '31', '31']);
+  expect(ageHeader).toHaveAttribute('aria-sort', 'descending');
+  expect(firstNameHeader).not.toHaveAttribute('aria-sort');
+  expect(lastNameHeader).not.toHaveAttribute('aria-sort');
+  expect(within(ageHeader).getByRole('button', { name: 'Age (months)' })).toBeInTheDocument();
+  expect(within(ageHeader).getByText('↓')).toHaveAttribute('aria-hidden', 'true');
+
+  await user.click(within(firstNameHeader).getByRole('button'));
+  expect(names()).toEqual(['Ava', 'Mia', 'Zoe']);
+  expect(firstNameHeader).toHaveAttribute('aria-sort', 'ascending');
+  expect(ageHeader).not.toHaveAttribute('aria-sort');
+  expect(within(firstNameHeader).getByRole('button')).toHaveTextContent('↑');
+
+  await user.click(within(firstNameHeader).getByRole('button'));
+  expect(names()).toEqual(['Zoe', 'Mia', 'Ava']);
+  expect(firstNameHeader).toHaveAttribute('aria-sort', 'descending');
+  expect(within(firstNameHeader).getByRole('button')).toHaveTextContent('↓');
+
+  await user.click(within(lastNameHeader).getByRole('button'));
+  expect(names()).toEqual(['Mia', 'Ava', 'Zoe']);
+  expect(lastNameHeader).toHaveAttribute('aria-sort', 'ascending');
+  expect(firstNameHeader).not.toHaveAttribute('aria-sort');
+  expect(ageHeader).not.toHaveAttribute('aria-sort');
+  await user.click(within(lastNameHeader).getByRole('button'));
+  expect(names()).toEqual(['Zoe', 'Ava', 'Mia']);
+  expect(lastNameHeader).toHaveAttribute('aria-sort', 'descending');
+  expect(within(lastNameHeader).getByRole('button')).toHaveTextContent('↓');
+
+  await user.click(within(ageHeader).getByRole('button'));
+  expect(names()).toEqual(['Mia', 'Ava', 'Zoe']);
+  expect(ageHeader).toHaveAttribute('aria-sort', 'descending');
+  expect(lastNameHeader).not.toHaveAttribute('aria-sort');
+  expect(within(ageHeader).getByText('↓')).toHaveAttribute('aria-hidden', 'true');
+
+  await user.click(within(ageHeader).getByRole('button'));
+  expect(names()).toEqual(['Zoe', 'Ava', 'Mia']);
+  expect(ageHeader).toHaveAttribute('aria-sort', 'ascending');
+  expect(within(ageHeader).getByText('↑')).toHaveAttribute('aria-hidden', 'true');
+});
 
 it('saves edited notes and discards canceled changes', async () => {
   const user = userEvent.setup();
