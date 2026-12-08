@@ -1,5 +1,5 @@
 // Hook test helpers from React Testing Library.
-import { act, renderHook } from '@testing-library/react';
+import { act, fireEvent, render, renderHook } from '@testing-library/react';
 // Event type helpers used by the hook event stubs below.
 import type { ChangeEvent, DragEvent, FormEvent } from 'react';
 import {
@@ -10,8 +10,7 @@ import {
 } from '@/lib/upload/shared';
 // Hook under test.
 import { useUploadForm } from '@/components/upload/useUploadForm';
-import { beforeEach, expect, it, vi } from 'vitest';
-import { describe } from 'node:test';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Hoisted mocks let Vitest replace the modules before the hook file imports them.
 const hookMocks = vi.hoisted(() => ({
@@ -146,6 +145,26 @@ describe('useUploadForm', () => {
       },
     });
   });
+  it('shows a forecast warning rather than redirecting to an incomplete dashboard', async () => {
+    const { result } = renderHook(() => useUploadForm());
+    const file = new File(['xlsx'], 'roster.xlsx');
+    const warning = 'Roster saved, but future classroom assignments could not be calculated.';
+    hookMocks.uploadClassroomSpreadsheet.mockResolvedValue({
+      success: true,
+      filePath: 'uploads/user-1/roster.xlsx',
+      counts: { childrenCreated: 1, childrenReused: 0, assignmentsProcessed: 1 },
+      warning,
+    });
+
+    act(() => result.current.onInputChange({
+      target: { files: createFileList(file) },
+    } as ChangeEvent<HTMLInputElement>));
+    await act(async () => result.current.onSubmit(createSubmitEvent()));
+
+    expect(result.current.status?.message).toBe(warning);
+    expect(hookMocks.routerPush).not.toHaveBeenCalled();
+  });
+
 
   // Purpose: prove failed uploads surface the API message and keep the selected file.
   it('shows the API error and leaves the selected file in place on failure', async () => {
@@ -200,45 +219,50 @@ describe('useUploadForm', () => {
     expect(result.current.isDragging).toBe(false);
   });
 
-  // Purpose: prove dropped-file state survives even when the DOM input rejects FileList assignment.
-  it('keeps hook state in sync when dropped-file input assignment fails', () => {
+  // Purpose: verify a dropped file submits through hook state without requiring input.files synchronization.
+  it('uploads a dropped file from state and resets the native input after success', async () => {
     const { result } = renderHook(() => useUploadForm());
-    // Silence the expected dev warning so the test output stays readable.
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const file = new File(['xlsx'], 'roster.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
-    const input = { value: 'stale-file-value' } as HTMLInputElement;
-
-    // Mirror the browser edge case the helper is designed for: assigning the
-    // dropped FileList throws, so the hook has to preserve its own state and
-    // clear the DOM input manually.
-    // Simulate the browser refusing programmatic writes to `input.files`.
-    Object.defineProperty(input, 'files', {
-      configurable: true,
-      get: () => null,
-      set: () => {
-        throw new Error('Assignment blocked by the test input');
+    const input = document.createElement('input');
+    input.type = 'file';
+    (result.current.fileInputRef as { current: HTMLInputElement | null }).current = input;
+    hookMocks.uploadClassroomSpreadsheet.mockResolvedValue({
+      success: true,
+      filePath: 'uploads/user-1/roster.xlsx',
+      counts: {
+        childrenCreated: 1,
+        childrenReused: 0,
+        assignmentsProcessed: 1,
       },
     });
 
-    // Drop the file onto the hook and let the fallback logic run.
-    act(() => {
-      (
-        result.current.fileInputRef as { current: HTMLInputElement | null }
-      ).current = input;
-      result.current.onDrop({
-        preventDefault: vi.fn(),
-        dataTransfer: { files: createFileList(file) },
-      } as unknown as DragEvent<HTMLLabelElement>);
+    const dropTarget = document.createElement('label');
+    dropTarget.addEventListener('drop', (event) => {
+      result.current.onDrop(event as unknown as DragEvent<HTMLLabelElement>);
+    });
+    let submitPromise: Promise<void> | undefined;
+    const { container } = render(
+      <form onSubmit={(event) => {
+        submitPromise = result.current.onSubmit(event);
+      }} />
+    );
+    const form = container.querySelector('form')!;
+
+    fireEvent.drop(dropTarget, {
+      dataTransfer: { files: createFileList(file) },
+    });
+    expect(result.current.selectedFile).toBe(file);
+    expect(input.files).toHaveLength(0);
+    await act(async () => {
+      fireEvent.submit(form);
+      await submitPromise;
     });
 
-    // The hook should keep the selected file in React state and clear the stale DOM value.
-    expect(result.current.selectedFile?.name).toBe('roster.xlsx');
-    expect(result.current.isDragging).toBe(false);
+    expect(hookMocks.uploadClassroomSpreadsheet).toHaveBeenCalledWith(file);
+    expect(result.current.selectedFile).toBeNull();
     expect(input.value).toBe('');
-
-    // Restore the console spy so later tests see the normal console behavior.
-    warnSpy.mockRestore();
+    expect(result.current.status?.type).toBe('success');
   });
 });

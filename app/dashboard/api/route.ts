@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { getSupabaseAdminClient } from '@/lib/supabaseAdmin';
-
-type DayKey = 'M' | 'T' | 'W' | 'Th' | 'F';
+import { ageInMonthsOn, futureSchoolMonths, parseAgeRange, parseScheduleDays, type DayKey } from '@/lib/optimization/schedule';
+import { loadAllRows } from '@/lib/supabaseRows';
 
 type IncomingAssignment = {
   childId: string;
@@ -24,16 +24,9 @@ type ChildRow = {
   dob: string;
 };
 
-type AssignmentRow = {
-  child_id: string;
-  classroom_id: string | null;
-  schedule: string | null;
-};
-
 type AssignmentInsert = {
   child_id: string;
   classroom_id: string | null;
-  user_id: string;
   month: string;
   schedule: string;
 };
@@ -54,7 +47,7 @@ const isValidPayload = (
   newChildren?: IncomingNewChild[];
 } => {
   if (!isRecord(body)) return false;
-  if (typeof body.month !== 'string' || !body.month.match(/^\d{4}-\d{2}-\d{2}$/)) {
+  if (typeof body.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])-01$/.test(body.month)) {
     return false;
   }
   if (!Array.isArray(body.assignments)) return false;
@@ -67,121 +60,26 @@ const isValidPayload = (
     );
   });
   if (!validAssignments) return false;
-  if (body.newChildren) {
+  if (body.newChildren !== undefined) {
     if (!Array.isArray(body.newChildren)) return false;
     const validNew = body.newChildren.every((c) => {
       if (!isRecord(c)) return false;
       return (
-        typeof c.tempId === 'string' &&
-        typeof c.firstName === 'string' &&
-        typeof c.lastName === 'string' &&
-        typeof c.dob === 'string' &&
+        typeof c.tempId === 'string' && c.tempId.length > 0 &&
+        typeof c.firstName === 'string' && c.firstName.trim().length > 0 &&
+        typeof c.lastName === 'string' && c.lastName.trim().length > 0 &&
+        typeof c.dob === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(c.dob) &&
         (typeof c.classroomId === 'string' || c.classroomId === null) &&
         isDayKeyArray(c.days)
       );
     });
     if (!validNew) return false;
+    if (new Set(body.newChildren.map((child) => child.tempId)).size !== body.newChildren.length) return false;
   }
   return true;
 };
 
-const parseAgeRange = (
-  value: string | null
-): { min: number; max: number } | null => {
-  if (!value) return null;
-  const match = value.match(/(\d+)\s*[-–]\s*(\d+)/);
-  if (!match) return null;
-  const min = Number.parseInt(match[1], 10);
-  const max = Number.parseInt(match[2], 10);
-  if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return null;
-  return { min, max };
-};
-
-const parseScheduleDays = (schedule: string | null | undefined): DayKey[] => {
-  if (!schedule) return [];
-  const normalized = schedule.toLowerCase().replace(/[^a-z]/g, ' ');
-  const tokens = normalized.split(/\s+|,/).filter(Boolean);
-  const result = new Set<DayKey>();
-  tokens.forEach((token) => {
-    if (token === 'mon' || token === 'monday' || token === 'm') result.add('M');
-    if (
-      token === 'tue' ||
-      token === 'tues' ||
-      token === 'tuesday' ||
-      token === 'tu' ||
-      token === 't'
-    )
-      result.add('T');
-    if (
-      token === 'wed' ||
-      token === 'weds' ||
-      token === 'wednesday' ||
-      token === 'w'
-    )
-      result.add('W');
-    if (
-      token === 'thu' ||
-      token === 'thur' ||
-      token === 'thurs' ||
-      token === 'thursday' ||
-      token === 'th'
-    )
-      result.add('Th');
-    if (token === 'fri' || token === 'friday' || token === 'f') result.add('F');
-    if (token === 'mwf')
-      ['M', 'W', 'F'].forEach((d) => result.add(d as DayKey));
-    if (token === 'tth' || token === 'tthh')
-      ['T', 'Th'].forEach((d) => result.add(d as DayKey));
-  });
-  return Array.from(result);
-};
-
-const sameDays = (a: DayKey[], b: DayKey[]) => {
-  if (a.length !== b.length) return false;
-  const setA = new Set(a);
-  for (const d of b) {
-    if (!setA.has(d)) return false;
-  }
-  return true;
-};
-
-const ageInMonthsOn = (dobISO: string, onDate: Date) => {
-  const dob = new Date(dobISO);
-  let months =
-    (onDate.getFullYear() - dob.getFullYear()) * 12 +
-    (onDate.getMonth() - dob.getMonth());
-  if (onDate.getDate() < dob.getDate()) {
-    months -= 1;
-  }
-  return months;
-};
-
-const parseMonthKey = (key: string) => {
-  const [yearStr, monthStr] = key.split('-');
-  const year = Number(yearStr);
-  const month = Number(monthStr) - 1;
-  return new Date(year, month, 1);
-};
-
-const monthKeyWithDay = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate()
-  ).padStart(2, '0')}`;
-
-const generateThroughSchoolYear = (startKey: string) => {
-  const start = parseMonthKey(startKey);
-  const startYear = start.getFullYear();
-  const startMonth = start.getMonth(); // 0-based
-  const finalYear = startMonth >= 8 ? startYear + 1 : startYear;
-  const finalDate = new Date(finalYear, 7, 1); // August
-  const months: string[] = [];
-  let cursor = new Date(start.getFullYear(), start.getMonth() + 1, 1);
-  while (cursor <= finalDate) {
-    months.push(monthKeyWithDay(cursor));
-    cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
-  }
-  return months;
-};
+const parseMonthKey = (key: string) => new Date(`${key}T00:00:00Z`);
 
 export async function POST(request: Request) {
   const user = await auth();
@@ -204,28 +102,6 @@ export async function POST(request: Request) {
 
   const { month, assignments, newChildren = [] } = body;
 
-  const { data: existingMonthAssignments, error: existingMonthError } =
-    await supabase
-      .from('classroom_assignments')
-      .select('child_id, classroom_id, schedule')
-      .eq('user_id', userId)
-      .eq('month', month);
-  if (existingMonthError) {
-    console.error(
-      'Failed to load existing month assignments',
-      existingMonthError
-    );
-    return NextResponse.json(
-      { error: 'Failed to load assignments' },
-      { status: 500 }
-    );
-  }
-
-  const existingByChild = new Map<string, AssignmentRow>();
-  (existingMonthAssignments ?? []).forEach((row) => {
-    existingByChild.set(row.child_id, row);
-  });
-
   // Load classrooms (for age/monotonic and capacity)
   const { data: classroomsData, error: classroomsError } = await supabase
     .from('classrooms')
@@ -245,125 +121,32 @@ export async function POST(request: Request) {
     age: parseAgeRange(c.age_range),
   }));
 
-  const tempIdToNewId = new Map<string, string>();
-  const newChildRecords: ChildRow[] = [];
-
-  if (newChildren.length > 0) {
-    const insertChildren = newChildren.map((c) => ({
-      user_id: userId,
-      first_name: c.firstName.trim(),
-      last_name: c.lastName.trim(),
-      dob: c.dob,
-    }));
-
-    const { data, error } = await supabase
-      .from('children')
-      .insert(insertChildren)
-      .select('id, dob');
-
-    if (error) {
-      console.error('Failed to insert new children', error);
-      return NextResponse.json(
-        { error: 'Failed to insert children' },
-        { status: 500 }
-      );
-    }
-
-    data?.forEach((child, index) => {
-      const temp = newChildren[index];
-      if (temp) {
-        tempIdToNewId.set(temp.tempId, child.id);
-        newChildRecords.push({ id: child.id, dob: child.dob });
-      }
+  const newChildRecords: ChildRow[] = newChildren.map((child) => ({
+    id: child.tempId,
+    dob: child.dob.slice(0, 10),
+  }));
+  const allAssignmentsMap = new Map<string, AssignmentInsert>();
+  for (const change of assignments) {
+    allAssignmentsMap.set(change.childId, {
+      child_id: change.childId,
+      classroom_id: change.classroomId,
+      month,
+      schedule: change.days.join(','),
     });
   }
-
-  const resolvedAssignments = assignments.map((a) => ({
-    child_id: tempIdToNewId.get(a.childId) ?? a.childId,
-    classroom_id: a.classroomId,
-    user_id: userId,
-    month,
-    schedule: a.days.join(','),
-  }));
-
-  const newChildAssignments = newChildren.map((c) => ({
-    child_id: tempIdToNewId.get(c.tempId)!,
-    classroom_id: c.classroomId,
-    user_id: userId,
-    month,
-    schedule: c.days.join(','),
-  }));
-
-  const allAssignmentsMap = new Map<
-    string,
-    (typeof resolvedAssignments)[number]
-  >();
-  resolvedAssignments.forEach((a) => {
-    allAssignmentsMap.set(a.child_id, a);
-  });
-  newChildAssignments.forEach((a) => {
-    allAssignmentsMap.set(a.child_id, a);
-  });
-  const allAssignments = Array.from(allAssignmentsMap.values());
-
-  const changedChildIds = new Set<string>();
-  allAssignments.forEach((a) => {
-    const prev = existingByChild.get(a.child_id);
-    if (!prev) {
-      changedChildIds.add(a.child_id);
-      return;
-    }
-    if (prev.classroom_id !== a.classroom_id) {
-      changedChildIds.add(a.child_id);
-      return;
-    }
-    const prevDays = parseScheduleDays(prev.schedule);
-    const nextDays = parseScheduleDays(a.schedule);
-    if (!sameDays(prevDays, nextDays)) {
-      changedChildIds.add(a.child_id);
-    }
-  });
-
-  // Replace current month assignments for this user
-  const { error: deleteError } = await supabase
-    .from('classroom_assignments')
-    .delete()
-    .eq('user_id', userId)
-    .eq('month', month);
-  if (deleteError) {
-    console.error('Failed to clear assignments for month', deleteError);
-    return NextResponse.json(
-      { error: 'Failed to reset assignments' },
-      { status: 500 }
-    );
+  for (const child of newChildren) {
+    allAssignmentsMap.set(child.tempId, {
+      child_id: child.tempId,
+      classroom_id: child.classroomId,
+      month,
+      schedule: child.days.join(','),
+    });
   }
-
-  if (allAssignments.length > 0) {
-    const { error: insertError } = await supabase
-      .from('classroom_assignments')
-      .insert(allAssignments);
-    if (insertError) {
-      console.error('Failed to insert assignments', insertError);
-      return NextResponse.json(
-        { error: 'Failed to save assignments' },
-        { status: 500 }
-      );
-    }
-  }
-
-  // Project new or changed children forward (single-child projection)
-  const childIdsToProject = new Set<string>([
-    ...Array.from(changedChildIds),
-    ...newChildRecords.map((c) => c.id),
-  ]);
+  const rowsToSave = [...allAssignmentsMap.values()];
+  const childIdsToProject = new Set(allAssignmentsMap.keys());
 
   if (childIdsToProject.size > 0) {
-    // console.log('Projecting updated children', {
-    //   month,
-    //   changedChildIds: Array.from(changedChildIds),
-    //   newChildIds: newChildRecords.map((c) => c.id),
-    // });
-    const targetMonths = generateThroughSchoolYear(month);
+    const targetMonths = futureSchoolMonths(month);
     if (targetMonths.length > 0) {
       const maxAge = Math.max(
         ...classrooms.map((c) => (c.age ? c.age.max : 0))
@@ -402,15 +185,32 @@ export async function POST(request: Request) {
       const childDobById = new Map<string, string>();
       childRecords.forEach((c) => childDobById.set(c.id, c.dob));
 
-      const { data: historyAssignments } = await supabase
-        .from('classroom_assignments')
-        .select('child_id, classroom_id')
-        .eq('user_id', userId)
-        .in('child_id', Array.from(childIdsToProject))
-        .lte('month', month);
+      const [historyRes, futureRes] = await Promise.all([
+        existingChildIds.length > 0
+          ? loadAllRows(supabase
+            .from('classroom_assignments')
+            .select('child_id, classroom_id')
+            .eq('user_id', userId)
+            .in('child_id', existingChildIds)
+            .lte('month', month)
+            .order('month')
+            .order('child_id'))
+          : { data: [], error: null },
+        loadAllRows(supabase
+          .from('classroom_assignments')
+          .select('child_id, classroom_id, schedule, month')
+          .eq('user_id', userId)
+          .in('month', targetMonths)
+          .order('month')
+          .order('child_id')),
+      ]);
+      if (historyRes.error || futureRes.error) {
+        console.error('Failed to load projection data', historyRes.error ?? futureRes.error);
+        return NextResponse.json({ error: 'Failed to load future assignments' }, { status: 500 });
+      }
 
       const highestReachedByChild = new Map<string, number>();
-      (historyAssignments ?? []).forEach((row) => {
+      historyRes.data.forEach((row) => {
         if (!row.classroom_id) return;
         const classMax = maxAgeByClassroom.get(row.classroom_id);
         if (typeof classMax !== 'number') return;
@@ -418,19 +218,13 @@ export async function POST(request: Request) {
         if (classMax > prev) highestReachedByChild.set(row.child_id, classMax);
       });
 
-      allAssignments.forEach((a) => {
+      allAssignmentsMap.forEach((a) => {
         if (!a.classroom_id) return;
         const classMax = maxAgeByClassroom.get(a.classroom_id);
         if (typeof classMax !== 'number') return;
         const prev = highestReachedByChild.get(a.child_id) ?? 0;
         if (classMax > prev) highestReachedByChild.set(a.child_id, classMax);
       });
-
-      const { data: futureAssignments } = await supabase
-        .from('classroom_assignments')
-        .select('child_id, classroom_id, schedule, month')
-        .eq('user_id', userId)
-        .in('month', targetMonths);
 
       const baselineCounts = new Map<
         string,
@@ -440,7 +234,7 @@ export async function POST(request: Request) {
         baselineCounts.set(m, {});
       });
 
-      (futureAssignments ?? []).forEach((a) => {
+      futureRes.data.forEach((a) => {
         if (childIdsToProject.has(a.child_id)) return;
         if (!a.classroom_id) return;
         const monthBucket = baselineCounts.get(a.month);
@@ -457,36 +251,21 @@ export async function POST(request: Request) {
       for (const childId of childIdsToProject) {
         const dob = childDobById.get(childId);
         if (!dob) continue;
-        const currentAssign = allAssignments.find(
-          (a) => a.child_id === childId
-        );
+        const currentAssign = allAssignmentsMap.get(childId);
         if (!currentAssign) continue;
 
         const scheduleDays = parseScheduleDays(currentAssign.schedule);
         let highestReached = highestReachedByChild.get(childId) ?? 0;
         let prevClassroomId = currentAssign.classroom_id;
 
-        const payload: AssignmentInsert[] = [];
-
         if (!currentAssign.classroom_id) {
-          targetMonths.forEach((targetMonth) => {
-            payload.push({
+          for (const targetMonth of targetMonths) {
+            rowsToSave.push({
               child_id: childId,
               classroom_id: null,
-              user_id: userId,
               month: targetMonth,
-              schedule: scheduleDays.join(','),
+              schedule: currentAssign.schedule,
             });
-          });
-
-          const { error: upsertError } = await supabase
-            .from('classroom_assignments')
-            .upsert(payload, { onConflict: 'child_id,month' });
-          if (upsertError) {
-            console.error(
-              'Failed to upsert projected assignments',
-              upsertError
-            );
           }
           continue;
         }
@@ -497,10 +276,9 @@ export async function POST(request: Request) {
           const monthBucket = baselineCounts.get(targetMonth) ?? {};
 
           if (scheduleDays.length === 0) {
-            payload.push({
+            rowsToSave.push({
               child_id: childId,
               classroom_id: null,
-              user_id: userId,
               month: targetMonth,
               schedule: '',
             });
@@ -601,32 +379,39 @@ export async function POST(request: Request) {
             prevClassroomId = null;
           }
 
-          payload.push({
+          rowsToSave.push({
             child_id: childId,
             classroom_id: chosen,
-            user_id: userId,
             month: targetMonth,
             schedule: scheduleDays.join(','),
           });
-        }
-
-        if (payload.length > 0) {
-          const { error: upsertError } = await supabase
-            .from('classroom_assignments')
-            .upsert(payload, { onConflict: 'child_id,month' });
-          if (upsertError) {
-            console.error(
-              'Failed to upsert projected assignments',
-              upsertError
-            );
-          }
         }
       }
     }
   }
 
-  return NextResponse.json({
-    success: true,
-    childIdMap: Object.fromEntries(tempIdToNewId),
+  if (rowsToSave.length === 0) {
+    return NextResponse.json({ success: true, childIdMap: {} });
+  }
+
+  // Current edits, new children, and their forecast land together or not at all.
+  const { data: childIdMap, error } = await supabase.rpc('save_daycare_assignments', {
+    p_user_id: userId,
+    p_assignments: rowsToSave,
+    p_new_children: newChildren.map((child) => ({
+      temp_id: child.tempId,
+      first_name: child.firstName.trim(),
+      last_name: child.lastName.trim(),
+      dob: child.dob.slice(0, 10),
+    })),
   });
+  if (error) {
+    console.error('Failed to save assignments', error);
+    return NextResponse.json(
+      { error: error.code === '22023' ? error.message : 'Failed to save assignments' },
+      { status: error.code === '22023' ? 400 : 500 }
+    );
+  }
+
+  return NextResponse.json({ success: true, childIdMap });
 }

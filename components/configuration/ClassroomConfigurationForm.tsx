@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type {
   ClassroomFormValues,
@@ -28,54 +28,25 @@ const emptyClassroom: ClassroomFormValues = {
   capacity: '',
 };
 
-export function ClassroomConfigurationForm() {
+export function ClassroomConfigurationForm({
+  initialClassrooms,
+}: {
+  initialClassrooms: ClassroomRecord[];
+}) {
   const router = useRouter();
-  const [classrooms, setClassrooms] = useState<ClassroomFormValues[]>([
-    { ...emptyClassroom },
-  ]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [classrooms, setClassrooms] = useState<ClassroomFormValues[]>(() =>
+    initialClassrooms.length
+      ? initialClassrooms.map((room) => ({
+          id: room.id,
+          name: room.name ?? '',
+          ageRange: room.age_range ?? '',
+          capacity: room.capacity?.toString() ?? '',
+        }))
+      : [{ ...emptyClassroom }]
+  );
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [removingIndex, setRemovingIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    const fetchExistingClassrooms = async () => {
-      try {
-        const response = await fetch('/configure/api/classrooms', {
-          method: 'GET',
-        });
-
-        if (!response.ok) {
-          throw new Error('Failed to load existing classrooms.');
-        }
-
-        const data = (await response.json()) as {
-          classrooms: ClassroomRecord[];
-        };
-
-        if (Array.isArray(data.classrooms) && data.classrooms.length > 0) {
-          setClassrooms(
-            data.classrooms.map((classroom) => ({
-              id: classroom.id,
-              name: classroom.name ?? '',
-              ageRange: classroom.age_range ?? '',
-              capacity:
-                typeof classroom.capacity === 'number'
-                  ? classroom.capacity.toString()
-                  : '',
-            }))
-          );
-        }
-      } catch {
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchExistingClassrooms().catch(() => {
-      setIsLoading(false);
-    });
-  }, []);
 
   const updateClassroom =
     (index: number, field: keyof ClassroomFormValues) =>
@@ -208,11 +179,6 @@ export function ClassroomConfigurationForm() {
       onSubmit={onSubmit}
       className="mx-auto w-full max-w-4xl rounded-2xl bg-white p-8 shadow-lg ring-1 ring-black/5"
     >
-      {isLoading ? (
-        <div className="mb-8 text-center text-sm text-slate-500">
-          Loading your classrooms...
-        </div>
-      ) : null}
       <header className="text-center">
         <h1 className="text-3xl font-semibold text-slate-900 sm:text-4xl">
           Configure Your Classrooms
@@ -238,9 +204,7 @@ export function ClassroomConfigurationForm() {
                   type="button"
                   onClick={removeClassroom(index)}
                   className="text-xs font-medium text-rose-600 transition hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  disabled={
-                    isSubmitting || removingIndex === index
-                  }
+                  disabled={isSubmitting || removingIndex === index}
                 >
                   {removingIndex === index ? 'Removing…' : 'Remove'}
                 </button>
@@ -265,11 +229,11 @@ export function ClassroomConfigurationForm() {
                   value={classroom.ageRange}
                   onChange={updateClassroom(index, 'ageRange')}
                   placeholder="e.g., 12-24 months"
-                  title="Enter a numeric range such as 12-24 months where the end is higher than the start"
+                  title="Enter a numeric range in months, such as 12-24, where the end is higher than the start"
                   className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
                 />
                 <span className="mt-1 text-xs font-normal text-slate-500">
-                  Use numbers on both sides of a dash, and keep the second number higher: 12-24 months or 2-3 years old.
+                  Use numbers on both sides of a dash in months, and keep the second number higher: 12-24.
                 </span>
               </label>
               <label className="flex flex-col text-sm font-medium text-slate-700">

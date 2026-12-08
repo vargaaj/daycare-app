@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { ageInMonthsOn, parseScheduleDays, type DayKey } from '@/lib/optimization/schedule';
 
 type Classroom = {
   id: string;
@@ -15,17 +16,14 @@ type Child = {
   firstName: string;
   lastName: string;
   dob: string;
-  isNew?: boolean;
 };
 
 const DAY_KEYS = ['M', 'T', 'W', 'Th', 'F'] as const;
-type DayKey = (typeof DAY_KEYS)[number];
 
 type Assignment = {
   childId: string;
   classroomId: string | null;
   days: DayKey[];
-  month: string;
 };
 
 type DashboardData = {
@@ -34,23 +32,21 @@ type DashboardData = {
   assignments: {
     childId: string;
     classroomId: string | null;
-    month: string;
     schedule: string | null;
   }[];
 };
 
-type AssignmentsByMonth = Record<string, Assignment[]>;
-
 type Props = {
   data: DashboardData;
+  month: string;
+  currentMonth: string;
+  lastMonth: string;
 };
 
 const padMonth = (value: number) => value.toString().padStart(2, '0');
 
 const firstOfMonthKey = (date: Date) =>
   `${date.getFullYear()}-${padMonth(date.getMonth() + 1)}-01`;
-
-const monthKeyFor = (date: Date) => firstOfMonthKey(new Date(date));
 
 const parseMonthKey = (key: string) => {
   const [yearStr, monthStr] = key.split('-');
@@ -64,171 +60,48 @@ const formatMonthLabel = (key: string) => {
   return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 };
 
-const expandRangeIfPresent = (text: string) => {
-  const normalized = text.toLowerCase();
-  if (/mon\s*-\s*fri|\bm\s*-\s*f\b/.test(normalized)) {
-    return ['M', 'T', 'W', 'Th', 'F'] as DayKey[];
-  }
-  return null;
-};
-
-const parseScheduleDays = (schedule: string | null | undefined): DayKey[] => {
-  if (!schedule) return [];
-  const range = expandRangeIfPresent(schedule);
-  if (range) return range;
-
-  const normalized = schedule.toLowerCase().replace(/[^a-z]/g, ' ');
-  const tokens = normalized.split(/\s+/).filter(Boolean);
-  const result = new Set<DayKey>();
-
-  tokens.forEach((token) => {
-    if (token === 'mon' || token === 'monday' || token === 'm') result.add('M');
-    if (
-      token === 'tue' ||
-      token === 'tues' ||
-      token === 'tuesday' ||
-      token === 'tu' ||
-      token === 't'
-    )
-      result.add('T');
-    if (
-      token === 'wed' ||
-      token === 'weds' ||
-      token === 'wednesday' ||
-      token === 'w'
-    )
-      result.add('W');
-    if (
-      token === 'thu' ||
-      token === 'thur' ||
-      token === 'thurs' ||
-      token === 'thursday' ||
-      token === 'th'
-    )
-      result.add('Th');
-    if (token === 'fri' || token === 'friday' || token === 'f') result.add('F');
-    if (token === 'mwf')
-      ['M', 'W', 'F'].forEach((d) => result.add(d as DayKey));
-    if (token === 'tth' || token === 'tthh')
-      ['T', 'Th'].forEach((d) => result.add(d as DayKey));
-  });
-
-  return Array.from(result);
-};
-
-const ageInMonthsOn = (dobISO: string, monthKey: string) => {
-  const dob = new Date(dobISO);
-  const target = parseMonthKey(monthKey);
-  let months =
-    (target.getFullYear() - dob.getFullYear()) * 12 +
-    (target.getMonth() - dob.getMonth());
-  if (target.getDate() < dob.getDate()) {
-    months -= 1;
-  }
-  return months;
-};
-
-const remountKeysByData = new WeakMap<DashboardData, string>();
-let remountKeyCounter = 0;
-
-const getRemountKeyForData = (data: DashboardData) => {
-  const existing = remountKeysByData.get(data);
-  if (existing) return existing;
-  remountKeyCounter += 1;
-  const key = `dashboard-data-${remountKeyCounter}`;
-  remountKeysByData.set(data, key);
-  return key;
-};
-
-export function ClassroomDashboard({ data }: Props) {
-  const remountKey = useMemo(() => getRemountKeyForData(data), [data]);
-  return <ClassroomDashboardContent key={remountKey} data={data} />;
-}
-
-function ClassroomDashboardContent({ data }: Props) {
+export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Props) {
   const router = useRouter();
-  const [currentMonthKey] = useState(() => firstOfMonthKey(new Date()));
-
-  const assignmentMonths = useMemo(() => {
-    const months = data.assignments.map((a) =>
-      monthKeyFor(parseMonthKey(a.month))
-    );
-    return Array.from(new Set(months)).sort();
-  }, [data.assignments]);
-
-  const baseMonthKey = useMemo(() => {
-    if (assignmentMonths.length === 0) return currentMonthKey;
-    return assignmentMonths[0] > currentMonthKey
-      ? assignmentMonths[0]
-      : currentMonthKey;
-  }, [assignmentMonths, currentMonthKey]);
-
+  const [isPending, startTransition] = useTransition();
   const monthOptions = useMemo(() => {
-    const start = parseMonthKey(baseMonthKey);
-    const startYear = start.getFullYear();
-    const startMonth = start.getMonth(); // 0-based
-    const finalYear = startMonth >= 8 ? startYear + 1 : startYear; // Sep (8) or later -> next year's August
-    const finalDate = new Date(finalYear, 7, 1); // August of finalYear
-
     const options: { key: string; label: string }[] = [];
-    let cursor = new Date(start.getFullYear(), start.getMonth(), 1);
-    while (cursor <= finalDate) {
-      const key = monthKeyFor(cursor);
+    const end = parseMonthKey(lastMonth);
+    for (const date = parseMonthKey(currentMonth); date <= end; date.setMonth(date.getMonth() + 1)) {
+      const key = firstOfMonthKey(date);
       options.push({ key, label: formatMonthLabel(key) });
-      cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
     }
     return options;
-  }, [baseMonthKey]);
+  }, [currentMonth, lastMonth]);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
-  const resolvedSelectedMonth = useMemo(
-    () => monthOptions.find((m) => m.key === selectedMonth)?.key ?? baseMonthKey,
-    [monthOptions, selectedMonth, baseMonthKey]
+  const { classrooms } = data;
+  const [selectedClassroomId, setSelectedClassroomId] = useState<string>();
+  const [newChildren, setNewChildren] = useState<Child[]>([]);
+  const children = useMemo(
+    () => newChildren.length ? [...data.children, ...newChildren] : data.children,
+    [data.children, newChildren]
   );
-  const [classrooms, setClassrooms] = useState<Classroom[]>(data.classrooms);
-  const [selectedClassroomId, setSelectedClassroomId] = useState<string>(
-    data.classrooms[0]?.id ?? ''
+  const initialAssignments = useMemo(
+    () => data.assignments.map(({ childId, classroomId, schedule }) => ({
+      childId, classroomId, days: parseScheduleDays(schedule),
+    })),
+    [data.assignments]
   );
-  const [children, setChildren] = useState<Child[]>(data.children);
-
-  const initialAssignments: AssignmentsByMonth = useMemo(() => {
-    const byMonth: AssignmentsByMonth = {};
-    data.assignments.forEach((a) => {
-      const days = parseScheduleDays(a.schedule);
-      const normalizedMonth = monthKeyFor(parseMonthKey(a.month));
-      const entry: Assignment = {
-        childId: a.childId,
-        classroomId: a.classroomId,
-        days,
-        month: normalizedMonth,
-      };
-      if (!byMonth[normalizedMonth]) byMonth[normalizedMonth] = [];
-      byMonth[normalizedMonth].push(entry);
-    });
-    return byMonth;
-  }, [data.assignments]);
-
-  const [assignmentsByMonth, setAssignmentsByMonth] =
-    useState<AssignmentsByMonth>(initialAssignments);
+  const [draftAssignments, setDraftAssignments] = useState<Assignment[] | null>(null);
+  const currentMonthAssignments = draftAssignments ?? initialAssignments;
   const [newFirst, setNewFirst] = useState('');
   const [newLast, setNewLast] = useState('');
   const [newAge, setNewAge] = useState<string>('');
   const [newDays, setNewDays] = useState<DayKey[]>([]);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [hasUserSelectedClassroom, setHasUserSelectedClassroom] =
-    useState(false);
 
   const resetLocalChanges = () => {
-    setClassrooms(data.classrooms);
-    setChildren(data.children);
-    setAssignmentsByMonth(initialAssignments);
+    setNewChildren([]);
+    setDraftAssignments(null);
     setNewFirst('');
     setNewLast('');
     setNewAge('');
     setNewDays([]);
     setShowAddForm(false);
-    setHasUnsavedChanges(false);
   };
 
   const confirmDiscardChanges = () =>
@@ -237,63 +110,22 @@ function ClassroomDashboardContent({ data }: Props) {
     );
 
   const handleMonthChange = (value: string) => {
-    if (!hasUnsavedChanges) {
-      setSelectedMonth(value);
-      return;
-    }
-    if (confirmDiscardChanges()) {
-      resetLocalChanges();
-      setSelectedMonth(value);
-    }
+    if (draftAssignments && !confirmDiscardChanges()) return;
+    startTransition(() => router.push(`/dashboard?month=${value}`));
   };
 
   const handleClassroomChange = (value: string) => {
-    if (!hasUnsavedChanges) {
-      setHasUserSelectedClassroom(true);
-      setSelectedClassroomId(value);
-      return;
-    }
-    if (confirmDiscardChanges()) {
-      resetLocalChanges();
-      setHasUserSelectedClassroom(true);
-      setSelectedClassroomId(value);
-    }
+    if (draftAssignments && !confirmDiscardChanges()) return;
+    resetLocalChanges();
+    setSelectedClassroomId(value);
   };
 
-  const currentMonthAssignments = useMemo(
-    () => assignmentsByMonth[resolvedSelectedMonth] ?? [],
-    [assignmentsByMonth, resolvedSelectedMonth]
-  );
-  const resolvedSelectedClassroomId = useMemo(() => {
-    const baseSelectedClassroomId =
-      selectedClassroomId || data.classrooms[0]?.id || '';
-    if (hasUnsavedChanges || hasUserSelectedClassroom) {
-      return baseSelectedClassroomId;
-    }
-
-    const firstConfiguredId = data.classrooms[0]?.id ?? '';
-    const firstAssigned =
-      currentMonthAssignments.find((a) => a.classroomId)?.classroomId ?? '';
-    const firstConfiguredHasAssignments = firstConfiguredId
-      ? currentMonthAssignments.some((a) => a.classroomId === firstConfiguredId)
-      : false;
-
-    if (firstConfiguredId) {
-      if (firstConfiguredHasAssignments) return firstConfiguredId;
-      if (firstAssigned) return firstAssigned;
-      if (!baseSelectedClassroomId) return firstConfiguredId;
-      return baseSelectedClassroomId;
-    }
-
-    if (firstAssigned) return firstAssigned;
-    return baseSelectedClassroomId;
-  }, [
-    currentMonthAssignments,
-    selectedClassroomId,
-    hasUnsavedChanges,
-    hasUserSelectedClassroom,
-    data.classrooms,
-  ]);
+  const firstClassroomId = classrooms[0]?.id ?? '';
+  const resolvedSelectedClassroomId =
+    selectedClassroomId ??
+    (initialAssignments.some((a) => a.classroomId === firstClassroomId)
+      ? firstClassroomId
+      : initialAssignments.find((a) => a.classroomId)?.classroomId ?? firstClassroomId);
 
   const classroomAssignments = useMemo(
     () =>
@@ -369,11 +201,12 @@ function ClassroomDashboardContent({ data }: Props) {
     return map;
   }, [children]);
 
+  const monthDate = new Date(`${month}T00:00:00Z`);
   const rows = classroomAssignments
     .map((a) => {
       const child = childById.get(a.childId);
       if (!child) return null;
-      const ageMonths = ageInMonthsOn(child.dob, resolvedSelectedMonth);
+      const ageMonths = ageInMonthsOn(child.dob, monthDate);
       return { assignment: a, child, ageMonths };
     })
     .filter(
@@ -382,10 +215,8 @@ function ClassroomDashboardContent({ data }: Props) {
     );
 
   const setDay = (childId: string, day: DayKey, enabled: boolean) => {
-    setHasUnsavedChanges(true);
-    setAssignmentsByMonth((prev) => {
-      const monthAssignments = prev[resolvedSelectedMonth] ?? [];
-      const next = monthAssignments.map((a) => {
+    setDraftAssignments((prev) =>
+      (prev ?? initialAssignments).map((a) => {
         if (a.childId !== childId) return a;
         const has = a.days.includes(day);
         if (enabled && !has) {
@@ -395,17 +226,15 @@ function ClassroomDashboardContent({ data }: Props) {
           return { ...a, days: a.days.filter((d) => d !== day) };
         }
         return a;
-      });
-      return { ...prev, [resolvedSelectedMonth]: next };
-    });
+      })
+    );
   };
 
   const updateClassroom = (childId: string, classroomId: string) => {
     const nextClassroomId = classroomId || null;
-    const monthAssignments = assignmentsByMonth[resolvedSelectedMonth] ?? [];
-    const current = monthAssignments.find((a) => a.childId === childId);
-    if (!current) return;
-    if (nextClassroomId && nextClassroomId !== current.classroomId) {
+    const current = currentMonthAssignments.find((a) => a.childId === childId);
+    if (!current || current.classroomId === nextClassroomId) return;
+    if (nextClassroomId) {
       const cap = capacityByClassroom.get(nextClassroomId);
       if (typeof cap === 'number' && current.days.length > 0) {
         const counts = dayCountsByClassroom[nextClassroomId] ?? {
@@ -429,96 +258,60 @@ function ClassroomDashboardContent({ data }: Props) {
         }
       }
     }
-    setHasUnsavedChanges(true);
-    setAssignmentsByMonth((prev) => {
-      const monthAssignments = prev[resolvedSelectedMonth] ?? [];
-      const next = monthAssignments.map((a) =>
+    setDraftAssignments((prev) =>
+      (prev ?? initialAssignments).map((a) =>
         a.childId === childId ? { ...a, classroomId: nextClassroomId } : a
-      );
-      return { ...prev, [resolvedSelectedMonth]: next };
-    });
+      )
+    );
   };
 
   const onSave = () => {
-    const newChildren = children.filter((c) => c.isNew);
-    const assignments = (assignmentsByMonth[resolvedSelectedMonth] ?? []).map(
-      (a) => ({
-        childId: a.childId,
-        classroomId: a.classroomId,
-        days: a.days,
-      })
-    );
+    if (!draftAssignments || isPending) return;
+    const initialByChild = new Map(initialAssignments.map((a) => [a.childId, a]));
+    const assignments: Assignment[] = [];
+    const newChildrenPayload: (Pick<Child, 'firstName' | 'lastName' | 'dob'> &
+      Omit<Assignment, 'childId'> & { tempId: string })[] = [];
+    for (const assignment of draftAssignments) {
+      const { childId, classroomId, days } = assignment;
+      const initial = initialByChild.get(childId);
+      if (!initial) {
+        const { firstName, lastName, dob } = childById.get(childId)!;
+        newChildrenPayload.push({ tempId: childId, firstName, lastName, dob, classroomId, days });
+      } else if (
+        initial.classroomId !== classroomId ||
+        initial.days.length !== days.length ||
+        days.some((day) => !initial.days.includes(day))
+      ) {
+        assignments.push(assignment);
+      }
+    }
+    if (!assignments.length && !newChildrenPayload.length) {
+      resetLocalChanges();
+      return;
+    }
 
-    const newChildrenPayload = newChildren.map((c) => {
-      const assignment = (assignmentsByMonth[resolvedSelectedMonth] ?? []).find(
-        (a) => a.childId === c.id
-      );
-      return {
-        tempId: c.id,
-        firstName: c.firstName,
-        lastName: c.lastName,
-        dob: c.dob,
-        classroomId: assignment?.classroomId ?? null,
-        days: assignment?.days ?? [],
-      };
-    });
-
-    fetch('/dashboard/api', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        month: resolvedSelectedMonth,
-        assignments,
-        newChildren: newChildrenPayload,
-      }),
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err?.error ?? 'Failed to save');
-        }
-        return res.json() as Promise<{
-          success: true;
-          childIdMap: Record<string, string>;
-        }>;
-      })
-      .then((data) => {
-        const idMap = data.childIdMap ?? {};
-        if (Object.keys(idMap).length === 0) {
-          return;
-        }
-        // Replace temp ids with real ids
-        setChildren((prev) =>
-          prev.map((c) =>
-            c.id in idMap
-              ? {
-                  ...c,
-                  id: idMap[c.id],
-                  isNew: false,
-                }
-              : c
-          )
-        );
-        setAssignmentsByMonth((prev) => {
-          const updated: AssignmentsByMonth = {};
-          Object.entries(prev).forEach(([monthKey, list]) => {
-            updated[monthKey] = list.map((a) =>
-              a.childId in idMap ? { ...a, childId: idMap[a.childId] } : a
-            );
-          });
-          return updated;
+    startTransition(async () => {
+      try {
+        const response = await fetch('/dashboard/api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month, assignments, newChildren: newChildrenPayload }),
         });
-      })
-      .then(() => {
-        setHasUnsavedChanges(false);
-        router.refresh();
-      })
-      .catch((error) => {
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error?.error ?? 'Failed to save');
+        }
+        startTransition(() => {
+          resetLocalChanges();
+          router.refresh();
+        });
+      } catch (error) {
         alert(
           'Failed to save changes: ' +
             (error instanceof Error ? error.message : 'Unknown error')
         );
-      });
+      }
+    });
   };
 
   const toggleNewDay = (day: DayKey) => {
@@ -575,23 +368,16 @@ function ClassroomDashboardContent({ data }: Props) {
       firstName: newFirst.trim(),
       lastName: newLast.trim(),
       dob,
-      isNew: true,
     };
-    setChildren((prev) => [...prev, child]);
-    setHasUnsavedChanges(true);
-    setAssignmentsByMonth((prev) => {
-      const monthAssignments = prev[resolvedSelectedMonth] ?? [];
-      const next: Assignment[] = [
-        ...monthAssignments,
-        {
-          childId: id,
-          classroomId: resolvedSelectedClassroomId || null,
-          days: [...newDays],
-          month: resolvedSelectedMonth,
-        },
-      ];
-      return { ...prev, [resolvedSelectedMonth]: next };
-    });
+    setNewChildren((prev) => [...prev, child]);
+    setDraftAssignments((prev) => [
+      ...(prev ?? initialAssignments),
+      {
+        childId: id,
+        classroomId: resolvedSelectedClassroomId || null,
+        days: newDays,
+      },
+    ]);
     setNewFirst('');
     setNewLast('');
     setNewAge('');
@@ -599,20 +385,9 @@ function ClassroomDashboardContent({ data }: Props) {
     setShowAddForm(false);
   };
 
-  const removeChild = (childId: string) => {
-    setHasUnsavedChanges(true);
-    setAssignmentsByMonth((prev) => {
-      const monthAssignments = prev[resolvedSelectedMonth] ?? [];
-      const next = monthAssignments.map((a) =>
-        a.childId === childId ? { ...a, classroomId: null } : a
-      );
-      return { ...prev, [resolvedSelectedMonth]: next };
-    });
-  };
-
   return (
     <section className="px-4">
-      <div className="mx-auto w-full max-w-6xl">
+      <fieldset disabled={isPending} className="mx-auto w-full min-w-0 max-w-6xl">
         <header className="mb-6 flex flex-col justify-between gap-4 sm:mb-8 sm:flex-row sm:items-end">
           <div>
             <h1 className="text-3xl font-semibold text-slate-900 sm:text-4xl">
@@ -626,7 +401,7 @@ function ClassroomDashboardContent({ data }: Props) {
             <label className="flex items-center gap-2 text-sm text-slate-700">
               <span className="font-medium">Month</span>
               <select
-                value={resolvedSelectedMonth}
+                value={month}
                 onChange={(e) => handleMonthChange(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
               >
@@ -896,7 +671,7 @@ function ClassroomDashboardContent({ data }: Props) {
                     colSpan={6}
                   >
                     No children assigned to this classroom for{' '}
-                    {formatMonthLabel(resolvedSelectedMonth)}.
+                    {formatMonthLabel(month)}.
                   </td>
                 </tr>
               ) : (
@@ -958,7 +733,7 @@ function ClassroomDashboardContent({ data }: Props) {
                     <td className="px-4 py-3 text-sm sm:px-6">
                       <button
                         type="button"
-                        onClick={() => removeChild(child.id)}
+                        onClick={() => updateClassroom(child.id, '')}
                         className="text-xs font-semibold text-rose-600 transition hover:text-rose-700"
                       >
                         Remove
@@ -975,12 +750,13 @@ function ClassroomDashboardContent({ data }: Props) {
           <button
             type="button"
             onClick={onSave}
-            className="inline-flex items-center rounded-full bg-indigo-600 px-6 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+            disabled={!draftAssignments}
+            className="inline-flex items-center rounded-full bg-indigo-600 px-6 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-indigo-300"
           >
             Save Changes
           </button>
         </div>
-      </div>
+      </fieldset>
     </section>
   );
 }

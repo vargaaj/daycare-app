@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 // Clerk server helper used to read the signed-in user inside a route handler.
 import { auth } from '@clerk/nextjs/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 // Server-only Supabase admin client used for storage and database writes.
 import { getSupabaseAdminClient } from '@/lib/supabaseAdmin';
 import {
@@ -58,13 +59,11 @@ const readUploadedFileBuffer = async (file: File): Promise<Buffer> => {
   }
 };
 
-/**
- * Runs best-effort optimization after a successful upload without blocking the
- * user from seeing a success response if optimization fails.
- */
+// Forecast failures must not make a committed roster replacement look lost.
 const runUploadOptimization = async (
-  supabase: ReturnType<typeof getSupabaseAdminClient>,
-  userId: string
+  supabase: SupabaseClient,
+  userId: string,
+  month: string
 ) => {
   try {
     // Load the optimizer lazily so the route only pays the cost after a
@@ -72,12 +71,10 @@ const runUploadOptimization = async (
     const { optimizeFutureClassrooms } = await import(
       '@/lib/optimization/optimizeClassrooms'
     );
-    // Re-run future-month optimization using the freshly uploaded classroom data.
-    await optimizeFutureClassrooms(supabase, userId);
+    await optimizeFutureClassrooms(supabase, userId, { currentMonthOverride: month });
   } catch (error) {
-    // Upload success should not be rolled back just because the follow-up
-    // optimization pass failed, so we only log the failure here.
     console.error('Failed to run optimization after upload', error);
+    return 'Roster saved, but future classroom assignments could not be calculated.';
   }
 };
 
@@ -139,16 +136,16 @@ export async function POST(request: Request) {
       buffer,
     });
     // Rewrite the parsed rows into the app's child and assignment tables.
-    const counts = await persistUploadedWorkbookRows({ supabase, userId, rows });
-
-    // Optimization runs after the core upload succeeds and never changes the response shape.
-    await runUploadOptimization(supabase, userId);
+    const month = `${new Date().toISOString().slice(0, 7)}-01`;
+    const counts = await persistUploadedWorkbookRows({ supabase, userId, rows, month });
+    const warning = await runUploadOptimization(supabase, userId, month);
 
     // Return the same success payload the client hook expects.
     return successResponse({
       success: true,
       filePath,
       counts,
+      ...(warning ? { warning } : {}),
     });
   } catch (error) {
     // Known upload failures already carry the user-facing status/message pair

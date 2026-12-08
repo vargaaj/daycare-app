@@ -8,7 +8,7 @@
 - Data/storage: Supabase via the admin client in `lib/supabaseAdmin.ts`.
 - Spreadsheet parsing: `xlsx`.
 - Test stack: Vitest with `jsdom`, React Testing Library, Testing Library `user-event`, and `@testing-library/jest-dom`.
-- Package manager/runtime: npm with Node `24.14.0` and npm `11.9.0` pinned in `package.json`.
+- Package manager/runtime: use the Node and npm versions pinned in `package.json`.
 - Commands:
   - `npm run dev`
   - `npm run build`
@@ -69,7 +69,7 @@
 
 - Tables used directly in code: `classrooms`, `children`, `classroom_assignments`.
 - Storage bucket used directly in code: `uploads`.
-- There is no schema or migration tool checked into this repo. Never change database schema unless explicitly asked.
+- The existing Supabase tables are provisioned separately. Apply the functions in `supabase/migrations/`; never change the table schema unless explicitly asked.
 - Keep `user_id` filtering on every Supabase query touching tenant data.
 - Route handlers already do explicit payload validation with narrow TypeScript guards. Preserve that pattern when expanding request bodies.
 - Return user-facing error messages from API routes and log the raw Supabase error server-side.

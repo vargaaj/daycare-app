@@ -13,8 +13,7 @@ type PersistUploadedWorkbookRowsArgs = {
   userId: string;
   // Parsed worksheet rows ready for database persistence.
   rows: WorksheetChildRow[];
-  // Injectable clock mainly useful for tests or future deterministic callers.
-  now?: Date;
+  month: string;
 };
 
 // Minimal classroom record shape needed for name-to-id resolution.
@@ -22,19 +21,6 @@ type ClassroomRow = {
   id: string;
   name: string;
 };
-
-// Minimal child row shape returned by the insert/select query.
-type InsertedChildRow = {
-  id: string;
-  first_name: string;
-  last_name: string;
-  dob: string;
-};
-
-const pad = (value: number) => value.toString().padStart(2, '0');
-
-const formatDate = (date: Date) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
 const buildChildKey = (firstName: string, lastName: string, dob: string) =>
   `${firstName.toLowerCase()}|${lastName.toLowerCase()}|${dob}`;
@@ -72,56 +58,11 @@ const loadClassroomMap = async (
   return classroomMap;
 };
 
-/**
- * Clears the current upload-backed records so the import continues to behave as
- * a full replace for the signed-in user.
- */
-const resetExistingUploadData = async (
-  supabase: SupabaseClient,
-  userId: string
-) => {
-  // Delete assignments first so child deletes do not leave dangling assignment rows.
-  const { error: deleteAssignmentsError } = await supabase
-    .from('classroom_assignments')
-    .delete()
-    .eq('user_id', userId);
-
-  if (deleteAssignmentsError) {
-    console.error(
-      'Failed to delete existing assignments',
-      deleteAssignmentsError
-    );
-    throw new UploadRouteError(
-      'Failed to reset your previous assignments. Please try again.',
-      500
-    );
-  }
-
-  // Delete the old child records after assignments are gone because the upload
-  // flow treats each import as a full replace.
-  const { error: deleteChildrenError } = await supabase
-    .from('children')
-    .delete()
-    .eq('user_id', userId);
-
-  if (deleteChildrenError) {
-    console.error('Failed to delete existing children', deleteChildrenError);
-    throw new UploadRouteError(
-      'Failed to reset your previous children. Please try again.',
-      500
-    );
-  }
-};
-
-/**
- * Persists the parsed workbook rows by validating classroom references,
- * recreating child records, and inserting current-month assignments.
- */
 export async function persistUploadedWorkbookRows({
   supabase,
   userId,
   rows,
-  now = new Date(),
+  month,
 }: PersistUploadedWorkbookRowsArgs): Promise<UploadSuccessCounts> {
   // Resolve every classroom name up front so we can fail before destructive
   // deletes if the workbook references classrooms the user has not configured.
@@ -143,115 +84,41 @@ export async function persistUploadedWorkbookRows({
     );
   }
 
-  await resetExistingUploadData(supabase, userId);
-
-  // Deduplicate children by name + DOB before insertion so repeated rows only
-  // create one child record and multiple assignment rows never fight over ids.
-  const uniqueChildEntries = new Map<string, WorksheetChildRow>();
-  rows.forEach((row) => {
-    uniqueChildEntries.set(
-      buildChildKey(row.firstName, row.lastName, row.dob),
-      row
-    );
+  const roster = new Map<string, {
+    first_name: string;
+    last_name: string;
+    dob: string;
+    classroom_id: string;
+    schedule: string;
+  }>();
+  for (const row of rows) {
+    roster.set(buildChildKey(row.firstName, row.lastName, row.dob), {
+      first_name: row.firstName,
+      last_name: row.lastName,
+      dob: row.dob,
+      classroom_id: classroomMap.get(buildClassroomKey(row.classroom))!,
+      schedule: row.schedule,
+    });
+  }
+  // A single database call keeps the old roster intact if any insert fails.
+  const { error } = await supabase.rpc('replace_daycare_roster', {
+    p_user_id: userId,
+    p_month: month,
+    p_rows: [...roster.values()],
   });
-
-  const childInserts = Array.from(uniqueChildEntries.values()).map((row) => ({
-    // Scope the inserted child to the signed-in user.
-    user_id: userId,
-    // Copy the normalized parser output into the database column names.
-    first_name: row.firstName,
-    last_name: row.lastName,
-    dob: row.dob,
-  }));
-
-  // Recreate the child table from the deduplicated workbook rows. The current
-  // upload behavior is a full overwrite, so "reused" remains zero for now.
-  const { data: insertedChildren, error: insertChildrenError } = await supabase
-    .from('children')
-    .insert(childInserts)
-    .select('id, first_name, last_name, dob');
-
-  if (insertChildrenError) {
-    console.error('Failed to create child records', insertChildrenError);
+  if (error) {
+    console.error('Failed to replace roster', error);
     throw new UploadRouteError(
-      'Failed to create child records. Please try again.',
-      500
+      error.code === '22023'
+        ? error.message
+        : 'We could not confirm the roster replacement. Check your roster before trying again.',
+      error.code === '22023' ? 400 : 500
     );
   }
 
-  const childMap = new Map<string, string>();
-  // Build a lookup from the same composite key used during deduplication so we
-  // can convert worksheet rows into assignment inserts with stable child ids.
-  (insertedChildren as InsertedChildRow[] | null)?.forEach((child) => {
-    childMap.set(
-      buildChildKey(child.first_name, child.last_name, child.dob),
-      child.id
-    );
-  });
-
-  // Classroom assignments are always written against the first day of the
-  // current month because that is the month-key convention used across the app.
-  const monthISO = formatDate(new Date(now.getFullYear(), now.getMonth(), 1));
-  const assignmentsPayload = Array.from(uniqueChildEntries.entries()).map(
-    ([key, row]) => {
-      // Look up the child id generated by the insert query.
-      const childId = childMap.get(key);
-      // Look up the classroom id resolved from the user-configured classrooms.
-      const classroomId = classroomMap.get(buildClassroomKey(row.classroom));
-
-      if (!childId || !classroomId) {
-        throw new Error(
-          `Unable to resolve classroom or child for ${row.firstName} ${row.lastName}.`
-        );
-      }
-
-      return {
-        // Point the assignment at the inserted child record.
-        child_id: childId,
-        // Point the assignment at the resolved classroom record.
-        classroom_id: classroomId,
-        // Scope the assignment to the signed-in user.
-        user_id: userId,
-        // Use the first day of the month as the shared month key format.
-        month: monthISO,
-        // Preserve the workbook schedule string for later dashboard logic.
-        schedule: row.schedule,
-      };
-    }
-  );
-
-  let assignmentsProcessed = 0;
-
-  if (assignmentsPayload.length > 0) {
-    // Insert assignments after children so every row already has a resolved
-    // foreign key to both the child and classroom tables.
-    const { data: insertedAssignments, error: insertAssignmentsError } =
-      await supabase
-        .from('classroom_assignments')
-        .insert(assignmentsPayload)
-        .select('id');
-
-    if (insertAssignmentsError) {
-      console.error(
-        'Failed to insert classroom assignments',
-        insertAssignmentsError
-      );
-      throw new UploadRouteError(
-        'Failed to save classroom assignments. Please try again.',
-        500
-      );
-    }
-
-    assignmentsProcessed =
-      (insertedAssignments as { id: string }[] | null)?.length ??
-      assignmentsPayload.length;
-  }
-
-  // The success payload mirrors the UI summary card, so return the exact counts
-  // the user will see immediately after the upload completes.
   return {
-    childrenCreated: (insertedChildren as InsertedChildRow[] | null)?.length ?? 0,
+    childrenCreated: roster.size,
     childrenReused: 0,
-    assignmentsProcessed,
+    assignmentsProcessed: roster.size,
   };
 }

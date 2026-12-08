@@ -116,14 +116,12 @@ export function useUploadForm() {
       // reflects a fresh file selection and the dashboard navigation feels final.
       setStatus({
         type: 'success',
-        message:
-          'Upload complete! Your classrooms and assignments are updated.',
+        message: data.warning ?? 'Upload complete! Your classrooms and assignments are updated.',
         counts: data.counts,
         filePath: data.filePath,
       });
       resetFileInput();
-      // Send the user to the dashboard after the upload succeeds.
-      router.push('/dashboard');
+      if (!data.warning) router.push('/dashboard');
     } catch (error) {
       // Show either the thrown API message or the shared unexpected fallback.
       setStatus({
