@@ -15,7 +15,7 @@ it('shows the saved rooms on the first render', async () => {
   db.read.mockResolvedValue({ data: [{ id: 'existing', name: 'Toddlers', age_range: '12-24', capacity: 8 }] });
   render(await ConfigurePage());
   expect(screen.getByRole('textbox', { name: 'Classroom Name' })).toHaveValue('Toddlers');
-  expect(db.read).toHaveBeenCalledWith('created_at', { ascending: true });
+  expect(db.read).toHaveBeenCalledWith('sort_order', { ascending: true });
 });
 
 it('does not show a blank editable form when reading rooms fails', async () => {

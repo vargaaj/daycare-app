@@ -10,9 +10,9 @@ with the development credentials for this app:
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 
-Before opening the dashboard or uploading a roster, run the migrations in
+Before saving rosters or dashboard edits, run the migrations in
 [`supabase/migrations/`](supabase/migrations/) in filename order. They add the
-atomic write functions and private child notes.
+atomic write functions, private child notes, and persisted classroom ordering.
 
 Then install dependencies and start the development server:
 
