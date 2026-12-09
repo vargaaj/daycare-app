@@ -15,9 +15,9 @@ export default async function ConfigurePage() {
 
   const { data, error } = await getSupabaseAdminClient()
     .from('classrooms')
-    .select('id, name, age_range, capacity')
+    .select('id, name, age_range, capacity, sort_order')
     .eq('user_id', userId)
-    .order('created_at', { ascending: true });
+    .order('sort_order', { ascending: true });
 
   if (error) console.error('Failed to load classrooms', error);
 

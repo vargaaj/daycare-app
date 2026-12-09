@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
-import { auth, currentUser } from '@clerk/nextjs/server';
+import { auth } from '@clerk/nextjs/server';
 import type {
-  ClassroomRecord,
   ClassroomRequestPayload,
   ClassroomSubmission,
 } from '@/types/classroom';
@@ -67,89 +66,75 @@ export async function POST(request: Request) {
     );
   }
 
-  const rows = body.classrooms.map((classroom) => ({
-    id: classroom.id?.trim(),
+  const rows = body.classrooms.map((classroom, sort_order) => ({
+    id: classroom.id?.trim() ?? null,
     name: classroom.name.trim(),
     age_range: classroom.age_range.trim(),
     capacity: classroom.capacity,
+    sort_order,
   }));
 
-  for (const row of rows) {
-    if (!row.id) continue;
-    const { error } = await supabase
-      .from('classrooms')
-      .update({
-        name: row.name,
-        age_range: row.age_range,
-        capacity: row.capacity,
-      })
-      .eq('id', row.id)
-      .eq('user_id', userId);
-
-    if (error) {
-      console.error('Supabase request failed', error);
-      return NextResponse.json(
-        {
-          error:
-            'We could not save your classrooms right now. Please try again in a moment.',
-        },
-        { status: 502 }
-      );
-    }
-  }
-
-  const inserts = rows
-    .filter((row) => !row.id)
-    .map((row) => ({
-      user_id: userId,
-      name: row.name,
-      age_range: row.age_range,
-      capacity: row.capacity,
-    }));
-
-  if (inserts.length > 0) {
-    const { error } = await supabase.from('classrooms').insert(inserts);
-
-    if (error) {
-      console.error('Supabase request failed', error);
-      return NextResponse.json(
-        {
-          error:
-            'We could not save your classrooms right now. Please try again in a moment.',
-        },
-        { status: 502 }
-      );
-    }
+  const { error } = await supabase.rpc('save_daycare_classrooms', {
+    p_user_id: userId,
+    p_classrooms: rows,
+  });
+  if (error) {
+    const invalidClassrooms = error.code === '22023';
+    console.error('Supabase request failed', error);
+    return NextResponse.json(
+      {
+        error: invalidClassrooms
+          ? 'One or more classrooms are unavailable or duplicated.'
+          : 'We could not save your classrooms right now. Please try again in a moment.',
+      },
+      { status: invalidClassrooms ? 400 : 502 }
+    );
   }
 
   return NextResponse.json({ success: true }, { status: 201 });
 }
 
-export async function GET() {
-  const user = await currentUser();
-  if (!user) {
+export async function PATCH(request: Request) {
+  const { userId } = await auth();
+  if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const supabase = getSupabaseAdminClient();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
+  }
 
-  const { data, error } = await supabase
-    .from('classrooms')
-    .select('id, name, age_range, capacity')
-    .eq('user_id', user.id)
-    .order('created_at', { ascending: true });
+  const classroomIds =
+    body && typeof body === 'object' && 'classroomIds' in body
+      ? body.classroomIds
+      : undefined;
+  if (
+    !Array.isArray(classroomIds) ||
+    classroomIds.length === 0 ||
+    !classroomIds.every((id): id is string =>
+      typeof id === 'string' && id.length > 0 && id.trim() === id
+    ) ||
+    new Set(classroomIds).size !== classroomIds.length
+  ) {
+    return NextResponse.json({ error: 'Invalid classroom order.' }, { status: 400 });
+  }
 
+  const { error } = await getSupabaseAdminClient().rpc('reorder_daycare_classrooms', {
+    p_user_id: userId,
+    p_classroom_ids: classroomIds,
+  });
   if (error) {
-    console.error('Failed to load classrooms', error);
+    console.error('Failed to reorder classrooms', error);
     return NextResponse.json(
-      { error: 'Failed to load classrooms.' },
-      { status: 500 }
+      { error: 'We could not save the classroom order. Please try again.' },
+      { status: 502 }
     );
   }
 
-  return NextResponse.json({
-    classrooms: (data ?? []) as ClassroomRecord[],
-  });
+  return NextResponse.json({ success: true });
 }
 
 export async function DELETE(request: Request) {
