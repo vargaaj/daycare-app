@@ -1,15 +1,10 @@
 // Represents one normalized child row after the workbook parser has trimmed
 // strings, validated required fields, and converted the DOB into ISO format.
 export type WorksheetChildRow = {
-  // The child's given name from the spreadsheet.
   firstName: string;
-  // The child's family name from the spreadsheet.
   lastName: string;
-  // The classroom name exactly as the workbook provided it after trimming.
   classroom: string;
-  // The child's date of birth normalized to `YYYY-MM-DD`.
   dob: string;
-  // The raw schedule string that will be stored on the assignment row.
   schedule: string;
 };
 
@@ -52,6 +47,7 @@ export type UploadSuccessResponse = {
   filePath: string;
   // Summary counts used by the success UI.
   counts: UploadSuccessCounts;
+  warning?: string;
 };
 
 // Failed `/upload/api` response body.

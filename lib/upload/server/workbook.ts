@@ -1,6 +1,6 @@
 // `xlsx` provides both workbook parsing and utilities for reading rows.
 import { read, utils } from 'xlsx';
-// Shared list of headers the upload template must contain.
+import { parseScheduleDays } from '@/lib/optimization/schedule';
 import { UPLOAD_REQUIRED_COLUMNS } from '@/lib/upload/shared';
 // Normalized row shape returned from the parser.
 import type { WorksheetChildRow } from '@/types/upload';
@@ -120,15 +120,15 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
     );
   }
 
-  // The upload flow only looks at the first sheet in the workbook.
+  // Read physical rows to preserve spreadsheet row numbers and typed dates.
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  // Read the header row as a flat array so we can validate the template shape.
-  const headerRows = utils.sheet_to_json<(string | number | null)[]>(sheet, {
+  const worksheetRows = utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
-    raw: false,
+    defval: null,
+    raw: true,
+    blankrows: true,
   });
-  // Trim every header value so small spreadsheet whitespace mistakes do not break uploads.
-  const headers = headerRows[0]?.map((value) => String(value ?? '').trim());
+  const headers = worksheetRows[0]?.map((value) => String(value ?? '').trim());
 
   if (!headers) {
     throw new UploadRouteError(
@@ -137,80 +137,59 @@ export function parseUploadedWorkbook(buffer: Buffer): WorksheetChildRow[] {
     );
   }
 
-  // Validate the upload template before we process any child rows so users get
-  // a direct fix list when the workbook shape is wrong.
-  const missingColumns = UPLOAD_REQUIRED_COLUMNS.filter(
-    (column) => !headers.includes(column)
+  const columns = Object.fromEntries(
+    UPLOAD_REQUIRED_COLUMNS.map((name) => [name, headers.indexOf(name)] as const)
   );
-
+  const missingColumns = UPLOAD_REQUIRED_COLUMNS.filter((name) => columns[name] === -1);
   if (missingColumns.length > 0) {
     throw new UploadRouteError(
-      `Missing required columns: ${missingColumns.join(
-        ', '
-      )}. Please update the spreadsheet and try again.`,
+      `Missing required columns: ${missingColumns.join(', ')}. Please update the spreadsheet and try again.`,
       400
     );
   }
 
-  const records = utils.sheet_to_json<Record<string, unknown>>(sheet, {
-    // Fill missing cells with `null` so required-field checks are consistent.
-    defval: null,
-    // Use formatted values rather than raw numeric/date cell internals.
-    raw: false,
-    // Keep blank rows in the array so `index + 2` still points at the real
-    // spreadsheet row number when we report validation errors back to the user.
-    blankrows: true,
-  });
-
   const invalidRows: number[] = [];
+  const invalidSchedules: number[] = [];
   const rows: WorksheetChildRow[] = [];
+  for (let index = 1; index < worksheetRows.length; index++) {
+    const record = worksheetRows[index];
+    const firstName = String(record[columns['First Name']] ?? '').trim();
+    const lastName = String(record[columns['Last Name']] ?? '').trim();
+    const classroom = String(record[columns.Classroom] ?? '').trim();
+    const schedule = String(record[columns.Schedule] ?? '').trim();
+    const dob = normalizeWorksheetDob(record[columns.Dob]);
 
-  // Walk each worksheet row once so we can ignore fully blank lines while still
-  // reporting exact spreadsheet row numbers for partially completed entries.
-  records.forEach((record, index) => {
-    // Normalize every required field into trimmed strings before validation.
-    const firstName = String(record['First Name'] ?? '').trim();
-    const lastName = String(record['Last Name'] ?? '').trim();
-    const classroom = String(record['Classroom'] ?? '').trim();
-    const schedule = String(record['Schedule'] ?? '').trim();
-    const dob = normalizeWorksheetDob(record['Dob']);
-
-    // Ignore rows that are completely empty so blank lines in the workbook do
-    // not become validation errors.
-    const isEmptyRow =
-      !firstName && !lastName && !classroom && !schedule && !dob;
-
-    if (isEmptyRow) {
-      return;
-    }
-
+    if (!firstName && !lastName && !classroom && !schedule && !dob) continue;
     if (!firstName || !lastName || !classroom || !schedule || !dob) {
-      // Add 2 because worksheet row numbers are 1-based and row 1 is the header row.
-      invalidRows.push(index + 2);
-      return;
+      invalidRows.push(index + 1);
+      continue;
     }
 
-    // Push the normalized row shape the persistence layer expects.
-    rows.push({ firstName, lastName, classroom, schedule, dob });
-  });
+    const days = parseScheduleDays(schedule);
+    if (days.length === 0) {
+      invalidSchedules.push(index + 1);
+      continue;
+    }
+    rows.push({ firstName, lastName, classroom, schedule: days.join(','), dob });
+  }
 
+  if (invalidSchedules.length > 0) {
+    throw new UploadRouteError(
+      `Rows ${invalidSchedules.join(', ')} contain an unsupported schedule. Use weekdays such as M,W,F or Mon-Fri.`,
+      400
+    );
+  }
   if (rows.length === 0) {
     throw new UploadRouteError(
       'No classroom data found in the uploaded spreadsheet.',
       400
     );
   }
-
   if (invalidRows.length > 0) {
-    // Report every incomplete row in one pass so the user can fix the sheet in
-    // a single edit instead of discovering problems one upload at a time.
     throw new UploadRouteError(
-      `Rows ${invalidRows.join(
-        ', '
-      )} are missing required values. Please fix them and re-upload the file.`,
+      `Rows ${invalidRows.join(', ')} are missing required values. Please fix them and re-upload the file.`,
       400
     );
   }
-
   return rows;
 }

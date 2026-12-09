@@ -135,6 +135,27 @@ describe('parseUploadedWorkbook', () => {
       'Rows 3, 5 are missing required values. Please fix them and re-upload the file.'
     );
   });
+
+  it('keeps the calendar date of a cell displayed day first', () => {
+    const workbook = utils.book_new();
+    const sheet = utils.aoa_to_sheet([
+      ['First Name', 'Last Name', 'Classroom', 'Dob', 'Schedule'],
+      ['Avery', 'Johnson', 'Toddlers', new Date(Date.UTC(2022, 2, 7, 12)), 'M'],
+    ], { cellDates: true, dateNF: 'dd/mm/yyyy' });
+    utils.book_append_sheet(workbook, sheet, 'Roster');
+    const buffer = write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    expect(parseUploadedWorkbook(buffer)[0]?.dob).toBe('2022-03-07');
+  });
+
+  it('reports the workbook row if no attendance day can be read', () => {
+    const workbook = createWorkbookBuffer([
+      ['First Name', 'Last Name', 'Classroom', 'Dob', 'Schedule'],
+      ['Avery', 'Johnson', 'Toddlers', '2019-03-14', 'By arrangement'],
+    ]);
+
+    expect(() => parseUploadedWorkbook(workbook)).toThrow(/rows? 2.*schedule/i);
+  });
 });
 
 describe('normalizeWorksheetDob', () => {

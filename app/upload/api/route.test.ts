@@ -224,8 +224,8 @@ describe('POST /upload/api', () => {
     });
   });
 
-  // Purpose: prove optimization is best-effort and does not block the success response.
-  it('returns 201 when the upload succeeds, even if optimization fails', async () => {
+  // A saved roster and an incomplete forecast are different outcomes.
+  it('warns about failed optimization without reporting the roster as lost', async () => {
     const formData = new FormData();
     const file = new File(['xlsx'], 'roster.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -251,6 +251,7 @@ describe('POST /upload/api', () => {
     expect(routeMocks.persistUploadedWorkbookRows).toHaveBeenCalledWith({
       supabase: { name: 'supabase' },
       userId: 'user-123',
+      month: expect.stringMatching(/^\d{4}-\d{2}-01$/),
       rows: [
         {
           firstName: 'Avery',
@@ -263,12 +264,14 @@ describe('POST /upload/api', () => {
     });
     expect(routeMocks.optimizeFutureClassrooms).toHaveBeenCalledWith(
       { name: 'supabase' },
-      'user-123'
+      'user-123',
+      { currentMonthOverride: expect.stringMatching(/^\d{4}-\d{2}-01$/) }
     );
     expect(response.status).toBe(201);
     await expect(response.json()).resolves.toEqual({
       success: true,
       filePath: 'uploads/user-123/roster.xlsx',
+      warning: 'Roster saved, but future classroom assignments could not be calculated.',
       counts: {
         childrenCreated: 1,
         childrenReused: 0,
