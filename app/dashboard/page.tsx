@@ -48,7 +48,7 @@ export default async function DashboardPage({
     loadAllRows(
       supabase
         .from('children')
-        .select('id, first_name, last_name, dob')
+        .select('id, first_name, last_name, dob, notes')
         .eq('user_id', userId)
         .order('created_at')
         .order('id')
@@ -84,6 +84,7 @@ export default async function DashboardPage({
       firstName: c.first_name,
       lastName: c.last_name,
       dob: c.dob,
+      notes: c.notes,
     })),
     assignments: assignmentsRes.data.map((a) => ({
       childId: a.child_id,

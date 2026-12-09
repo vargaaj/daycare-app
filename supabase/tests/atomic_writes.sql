@@ -28,6 +28,7 @@ create table public.classroom_assignments (
   unique (child_id, month)
 );
 \ir ../migrations/20261208000000_atomic_roster_writes.sql
+\ir ../migrations/20261208000001_child_notes.sql
 insert into public.classrooms (id, user_id, name, age_range, capacity, created_at) values
   ('00000000-0000-0000-0000-000000000001', 'owner', 'Toddlers', '12-24', 10, '2026-01-01'),
   ('00000000-0000-0000-0000-000000000002', 'other-owner', 'Toddlers', '12-24', 10, '2026-01-01');
@@ -44,7 +45,7 @@ declare
   child text := '10000000-0000-0000-0000-000000000001';
   new_child jsonb := '[{"temp_id":"draft","first_name":"New","last_name":"Child","dob":"2022-01-01"}]';
   patch jsonb := jsonb_build_object('child_id', child, 'classroom_id', room, 'month', '2026-07-01', 'schedule', 'T');
-  roster jsonb := jsonb_build_object('first_name', 'Imported', 'last_name', 'Child', 'dob', '2022-01-01', 'classroom_id', room, 'schedule', 'FAIL');
+  roster jsonb := jsonb_build_object('first_name', 'Imported', 'last_name', 'Child', 'dob', '2022-01-01', 'notes', 'Needs a nap', 'classroom_id', room, 'schedule', 'FAIL');
   id_map jsonb;
 begin
   begin
@@ -80,6 +81,7 @@ begin
   perform public.replace_daycare_roster('owner', '2026-07-01', jsonb_build_array(roster || '{"schedule":"M"}'));
   assert (select count(*) from public.children where user_id = 'owner') = 1, 'Successful replacement did not remove the old roster';
   assert (select schedule from public.classroom_assignments where user_id = 'owner') = 'M', 'Successful replacement did not save the new assignment';
+  assert (select notes from public.children where user_id = 'owner') = 'Needs a nap', 'Successful replacement did not save child notes';
   assert not has_function_privilege('authenticated', 'public.replace_daycare_roster(text,date,jsonb)', 'EXECUTE'), 'Browser role can replace rosters';
   assert not has_function_privilege('anon', 'public.save_daycare_assignments(text,jsonb,jsonb)', 'EXECUTE'), 'Anonymous role can save assignments';
 end;

@@ -103,6 +103,7 @@ describe('parseUploadedWorkbook', () => {
         classroom: 'Toddlers',
         dob: '2019-03-14',
         schedule: 'M,W,Th,F',
+        notes: null,
       },
     ]);
   });
@@ -155,6 +156,61 @@ describe('parseUploadedWorkbook', () => {
     ]);
 
     expect(() => parseUploadedWorkbook(workbook)).toThrow(/rows? 2.*schedule/i);
+  });
+  it('matches case-insensitive headers by position and accepts DOB with multiline notes', () => {
+    const workbook = createWorkbookBuffer([
+      ['schedule', 'LAST NAME', 'note', 'Date Of Birth', 'classroom', 'first name'],
+      ['M', 'Johnson', 'Needs a nap\nBring a blanket', new Date(Date.UTC(2022, 2, 7, 12)), 'Toddlers', 'Avery'],
+    ]);
+
+    expect(parseUploadedWorkbook(workbook)).toEqual([
+      {
+        firstName: 'Avery',
+        lastName: 'Johnson',
+        classroom: 'Toddlers',
+        dob: '2022-03-07',
+        schedule: 'M',
+        notes: 'Needs a nap\nBring a blanket',
+      },
+    ]);
+  });
+
+  it('leaves notes null when the optional notes column is empty', () => {
+    const workbook = createWorkbookBuffer([
+      ['First Name', 'Last Name', 'Classroom', 'DOB', 'Schedule', 'Notes'],
+      ['Avery', 'Johnson', 'Toddlers', '2019-03-14', 'M', null],
+    ]);
+
+    expect(parseUploadedWorkbook(workbook)[0]?.notes).toBeNull();
+  });
+
+  it('rejects duplicate recognized headers including date aliases', () => {
+    const workbook = createWorkbookBuffer([
+      ['First Name', 'first name', 'Last Name', 'Classroom', 'DOB', 'Date Of Birth', 'Schedule'],
+      ['Avery', 'A', 'Johnson', 'Toddlers', '2019-03-14', '2019-03-14', 'M'],
+    ]);
+
+    expect(() => parseUploadedWorkbook(workbook)).toThrow(
+      'The uploaded spreadsheet contains duplicate recognized columns: First Name, Date Of Birth.'
+    );
+  });
+
+  it('ignores unrelated columns even when their headings are repeated', () => {
+    const workbook = createWorkbookBuffer([
+      ['First Name', 'Last Name', 'Classroom', 'DOB', 'Schedule', 'Constructor', 'constructor'],
+      ['Avery', 'Johnson', 'Toddlers', '2019-03-14', 'M', 'Ignored', 'Also ignored'],
+    ]);
+
+    expect(parseUploadedWorkbook(workbook)[0]).toMatchObject({ firstName: 'Avery', notes: null });
+  });
+
+  it('accepts the singular Note alias', () => {
+    const workbook = createWorkbookBuffer([
+      ['First Name', 'Last Name', 'Classroom', 'Dob', 'Schedule', 'Note'],
+      ['Avery', 'Johnson', 'Toddlers', '2019-03-14', 'M', 'Call parent'],
+    ]);
+
+    expect(parseUploadedWorkbook(workbook)[0]?.notes).toBe('Call parent');
   });
 });
 

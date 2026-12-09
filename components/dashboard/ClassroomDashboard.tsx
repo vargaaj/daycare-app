@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useMemo, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { ageInMonthsOn, parseScheduleDays, type DayKey } from '@/lib/optimization/schedule';
 
@@ -16,6 +16,7 @@ type Child = {
   firstName: string;
   lastName: string;
   dob: string;
+  notes: string | null;
 };
 
 const DAY_KEYS = ['M', 'T', 'W', 'Th', 'F'] as const;
@@ -75,6 +76,11 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
 
   const { classrooms } = data;
   const [selectedClassroomId, setSelectedClassroomId] = useState<string>();
+  const noteDialog = useRef<HTMLDialogElement>(null);
+  const [selectedNote, setSelectedNote] = useState<Child | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [sortKey, setSortKey] = useState<'firstName' | 'lastName' | 'age'>('age');
+  const [sortDirection, setSortDirection] = useState<'ascending' | 'descending'>('descending');
   const [newChildren, setNewChildren] = useState<Child[]>([]);
   const children = useMemo(
     () => newChildren.length ? [...data.children, ...newChildren] : data.children,
@@ -213,6 +219,20 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
       (r): r is { assignment: Assignment; child: Child; ageMonths: number } =>
         Boolean(r)
     );
+  rows.sort(({ child: left }, { child: right }) => {
+    const comparison = sortKey === 'age'
+      ? right.dob.localeCompare(left.dob)
+      : left[sortKey].localeCompare(right[sortKey]);
+    return sortDirection === 'ascending' ? comparison : -comparison;
+  });
+  const toggleSort = (key: 'firstName' | 'lastName' | 'age') => {
+    if (sortKey === key) {
+      setSortDirection((direction) => direction === 'ascending' ? 'descending' : 'ascending');
+    } else {
+      setSortKey(key);
+      setSortDirection(key === 'age' ? 'descending' : 'ascending');
+    }
+  };
 
   const setDay = (childId: string, day: DayKey, enabled: boolean) => {
     setDraftAssignments((prev) =>
@@ -313,6 +333,35 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
       }
     });
   };
+  const onSaveNote = () => {
+    if (!selectedNote || isPending) return;
+    const notes = noteDraft.trim() ? noteDraft : null;
+
+    startTransition(async () => {
+      try {
+        const response = await fetch('/dashboard/api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update-note',
+            childId: selectedNote.id,
+            notes,
+          }),
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error?.error ?? 'Failed to save note');
+        }
+        noteDialog.current?.close();
+        router.refresh();
+      } catch (error) {
+        alert(
+          'Failed to save note: ' +
+            (error instanceof Error ? error.message : 'Unknown error')
+        );
+      }
+    });
+  };
 
   const toggleNewDay = (day: DayKey) => {
     setNewDays((prev) =>
@@ -368,6 +417,7 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
       firstName: newFirst.trim(),
       lastName: newLast.trim(),
       dob,
+      notes: null,
     };
     setNewChildren((prev) => [...prev, child]);
     setDraftAssignments((prev) => [
@@ -643,20 +693,47 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
           <table className="min-w-full divide-y divide-slate-200">
             <thead className="bg-slate-50/80">
               <tr>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  First Name
+                <th
+                  aria-sort={sortKey === 'firstName' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('firstName')}>
+                    First Name
+                    {sortKey === 'firstName' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  Last Name
+                <th
+                  aria-sort={sortKey === 'lastName' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('lastName')}>
+                    Last Name
+                    {sortKey === 'lastName' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
-                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
-                  Age (months)
+                <th
+                  aria-sort={sortKey === 'age' ? sortDirection : undefined}
+                  className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6"
+                >
+                  <button type="button" className="cursor-pointer" onClick={() => toggleSort('age')}>
+                    Age (months)
+                    {sortKey === 'age' && (
+                      <span aria-hidden="true">{sortDirection === 'ascending' ? ' ↑' : ' ↓'}</span>
+                    )}
+                  </button>
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
                   Days
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
                   Classroom
+                </th>
+                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
+                  Notes
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 sm:px-6">
                   Actions
@@ -668,14 +745,16 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
                 <tr>
                   <td
                     className="px-4 py-6 text-center text-sm text-slate-500 sm:px-6"
-                    colSpan={6}
+                    colSpan={7}
                   >
                     No children assigned to this classroom for{' '}
                     {formatMonthLabel(month)}.
                   </td>
                 </tr>
               ) : (
-                rows.map(({ assignment, child, ageMonths }) => (
+                rows.map(({ assignment, child, ageMonths }) => {
+                  const isDraftChild = newChildren.some((draftChild) => draftChild.id === child.id);
+                  return (
                   <tr key={child.id} className="hover:bg-slate-50/50">
                     <td className="px-4 py-3 text-sm text-slate-900 sm:px-6">
                       {child.firstName}
@@ -733,6 +812,25 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
                     <td className="px-4 py-3 text-sm sm:px-6">
                       <button
                         type="button"
+                        disabled={isDraftChild}
+                        onClick={() => {
+                          setSelectedNote(child);
+                          setNoteDraft(child.notes ?? '');
+                          noteDialog.current?.showModal();
+                        }}
+                        className="text-xs font-semibold text-indigo-600 transition hover:text-indigo-700"
+                      >
+                        View Note(s)
+                      </button>
+                      {isDraftChild && (
+                        <span className="ml-2 text-xs text-slate-500">
+                          Save the child before adding notes
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-sm sm:px-6">
+                      <button
+                        type="button"
                         onClick={() => updateClassroom(child.id, '')}
                         className="text-xs font-semibold text-rose-600 transition hover:text-rose-700"
                       >
@@ -740,7 +838,8 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
                       </button>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -757,6 +856,51 @@ export function ClassroomDashboard({ data, month, currentMonth, lastMonth }: Pro
           </button>
         </div>
       </fieldset>
+      <dialog
+        ref={noteDialog}
+        aria-labelledby="child-note-title"
+        onClose={() => {
+          setSelectedNote(null);
+          setNoteDraft('');
+        }}
+        className="m-auto w-[min(32rem,calc(100%-2rem))] rounded-2xl border border-slate-200 p-0 shadow-xl backdrop:bg-slate-900/40"
+      >
+        {selectedNote && (
+          <div className="p-6">
+            <h2 id="child-note-title" className="text-lg font-semibold text-slate-900">
+              Notes for {selectedNote.firstName} {selectedNote.lastName}
+            </h2>
+            <label className="mt-4 block text-sm font-medium text-slate-700">
+              Notes
+              <textarea
+                rows={8}
+                value={noteDraft}
+                onChange={(event) => setNoteDraft(event.target.value)}
+                disabled={isPending}
+                className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => noteDialog.current?.close()}
+                disabled={isPending}
+                className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onSaveNote}
+                disabled={isPending}
+                className="rounded-full bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

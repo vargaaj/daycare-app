@@ -53,6 +53,77 @@ function save() {
 
 beforeEach(() => db.getClient.mockReset());
 
+it('updates notes only for a child owned by the signed-in user', async () => {
+  let savedNote: string | null = 'Original note';
+  db.getClient.mockReturnValue({
+    from(table: string) {
+      return {
+        update(values: { notes: string | null }) {
+          const filters: Record<string, string> = {};
+          const query = {
+            eq(column: string, value: string) {
+              filters[column] = value;
+              return query;
+            },
+            select() {
+              return query;
+            },
+            async maybeSingle() {
+              if (table !== 'children' || filters.id !== 'child-1' || filters.user_id !== 'owner') {
+                return { data: null, error: null };
+              }
+              savedNote = values.notes;
+              return { data: { id: 'child-1' }, error: null };
+            },
+          };
+          return query;
+        },
+      };
+    },
+  });
+
+  const response = await POST(new Request('http://localhost/dashboard/api', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'update-note', childId: 'child-1', notes: 'Updated\nnote' }),
+  }));
+
+  expect(response.status).toBe(200);
+  expect(savedNote).toBe('Updated\nnote');
+});
+
+it('does not update a note for a child outside the signed-in user', async () => {
+  const filters: Record<string, string> = {};
+  db.getClient.mockReturnValue({
+    from() {
+      return {
+        update() {
+          const query = {
+            eq(column: string, value: string) {
+              filters[column] = value;
+              return query;
+            },
+            select() {
+              return query;
+            },
+            async maybeSingle() {
+              return { data: null, error: null };
+            },
+          };
+          return query;
+        },
+      };
+    },
+  });
+
+  const response = await POST(new Request('http://localhost/dashboard/api', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'update-note', childId: 'other-child', notes: 'Changed' }),
+  }));
+
+  expect(response.status).toBe(404);
+  expect(filters).toEqual({ id: 'other-child', user_id: 'owner' });
+});
+
 it('preserves an assignment the browser did not submit', async () => {
   const getRows = useDatabase();
   expect((await save()).status).toBe(200);

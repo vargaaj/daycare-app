@@ -10,8 +10,9 @@ with the development credentials for this app:
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 
-Apply [`20261208000000_atomic_roster_writes.sql`](supabase/migrations/20261208000000_atomic_roster_writes.sql)
-before saving rosters or dashboard edits.
+Before opening the dashboard or uploading a roster, run the migrations in
+[`supabase/migrations/`](supabase/migrations/) in filename order. They add the
+atomic write functions and private child notes.
 
 Then install dependencies and start the development server:
 
@@ -25,6 +26,13 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+
+## Upload workbook
+
+The first worksheet must include First Name, Last Name, Classroom, Date Of Birth
+(or DOB), and Schedule columns. Header matching is case-insensitive. A Note or
+Notes column is optional; its plain-text contents, including line breaks, are
+stored privately with the child.
 
 ## Learn More
 

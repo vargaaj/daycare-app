@@ -96,6 +96,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
+  if (isRecord(body) && body.action === 'update-note') {
+    if (
+      typeof body.childId !== 'string' ||
+      !body.childId.trim() ||
+      (typeof body.notes !== 'string' && body.notes !== null)
+    ) {
+      return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
+    }
+
+    const { data, error } = await supabase
+      .from('children')
+      .update({ notes: body.notes })
+      .eq('id', body.childId)
+      .eq('user_id', userId)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      return NextResponse.json({ error: 'Failed to save note' }, { status: 500 });
+    }
+    if (!data) {
+      return NextResponse.json({ error: 'Child not found' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true });
+  }
+
   if (!isValidPayload(body)) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
